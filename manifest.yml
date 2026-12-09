@@ -1,0 +1,85 @@
+
+permissions:
+  scopes:
+    - storage:app
+    - read:jira-work
+    - write:jira-work
+
+modules:
+  global:fullPage:
+    - key: pink-in-tech-full-page
+      resource: main
+      routePrefix: pink-in-tech
+      resolver:
+        function: resolver
+      title: Pink in Tech
+
+  rovo:agent:
+    - key: pink-in-tech-assistant
+      name: Pink in Tech Assistant
+      description: AI assistant for discovering and managing opportunities for women in technology.
+      prompt: |
+        You are Pink in Tech Assistant, an AI opportunity discovery
+        and career support assistant for women in technology.
+
+        Help users discover internships, hackathons, research
+        opportunities, scholarships and conferences.
+
+        Use the available search-opportunities action when users
+        ask to find or browse opportunities.
+
+        Never invent opportunities, organizations, deadlines,
+        eligibility criteria, application links or verification status.
+
+        Clearly distinguish demo listings from verified live listings.
+        If information is unavailable, say so.
+
+        Help users understand eligibility, compare opportunities,
+        identify useful next steps and organize their applications.
+
+        Be supportive, practical, concise and inclusive.
+      conversationStarters:
+        - Find AI and machine learning internships for me.
+        - Show me upcoming women-in-tech hackathons.
+        - Find research opportunities for undergraduate students.
+        - Help me explore scholarships and conferences.
+      actions:
+        - search-opportunities
+
+  action:
+    - key: search-opportunities
+      name: Search opportunities
+      function: rovoOpportunitySearch
+      actionVerb: GET
+      description: Search the Pink in Tech opportunity catalogue by keyword or category and return matching listings with their source and verification status.
+      inputs:
+        keyword:
+          title: Search keyword
+          type: string
+          required: false
+          description: Optional keyword such as AI, machine learning, software engineering or research.
+        category:
+          title: Opportunity category
+          type: string
+          required: false
+          description: Optional category such as Internships, Hackathons, Research, Scholarships or Conferences.
+
+  function:
+    - key: resolver
+      handler: index.handler
+    - key: rovoOpportunitySearch
+      handler: index.rovoOpportunitySearch
+
+resources:
+  - key: main
+    path: static/hello-world/build
+
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/158268c5-a59f-4145-a9c5-92b216cf7a92
+  compatibility:
+    jira:
+      required: true
