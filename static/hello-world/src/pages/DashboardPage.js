@@ -94,6 +94,31 @@ const [submittingOpportunity, setSubmittingOpportunity] = useState(false);
 const [mySubmissions, setMySubmissions] = useState([]);
 const [submissionsLoading, setSubmissionsLoading] = useState(false);
 
+  // SOURCE MANAGEMENT STATE
+  const [managedSources, setManagedSources] = useState([]);
+  const [sourcesLoading, setSourcesLoading] = useState(false);
+  const [sourceSaving, setSourceSaving] = useState(false);
+  const [sourceActionId, setSourceActionId] = useState(null);
+  const [editingSourceId, setEditingSourceId] = useState(null);
+
+  const emptyManagedSource = {
+    name: '',
+    organizationName: '',
+    adapterType: 'RSS',
+    endpointUrl: '',
+    itemsPath: 'items',
+    fieldMappingText: '',
+    attributionUrl: '',
+    redistributionAllowed: false,
+    attributionRequired: true,
+    permissionEvidenceUrl: '',
+    opportunityCategories: [],
+    opportunityScope: 'INDIA',
+    enabled: false
+  };
+
+  const [sourceForm, setSourceForm] = useState(emptyManagedSource);
+
   const [loading, setLoading] = useState(true);
   const [tasksLoading, setTasksLoading] = useState(false);
   const [projectsLoading, setProjectsLoading] = useState(false);
@@ -178,6 +203,197 @@ async function handleOpportunitySubmission(event) {
     setSubmissionsLoading(false);
   }
 }
+
+  // ==========================================
+  // SOURCE MANAGEMENT FUNCTIONS
+  // ==========================================
+
+  async function loadManagedSources() {
+    try {
+      setSourcesLoading(true);
+      setError('');
+
+      const result = await invoke('getManagedSources');
+      setManagedSources(Array.isArray(result) ? result : []);
+    } catch (err) {
+      console.error('Source loading failed:', err);
+      setError(err?.message || 'Unable to load managed sources.');
+    } finally {
+      setSourcesLoading(false);
+    }
+  }
+
+  async function handleSaveManagedSource(event) {
+    event.preventDefault();
+
+    try {
+      setSourceSaving(true);
+      setError('');
+      setNotice('');
+
+      let fieldMapping = {};
+
+      if (sourceForm.fieldMappingText.trim()) {
+        fieldMapping = JSON.parse(sourceForm.fieldMappingText);
+
+        if (
+          !fieldMapping ||
+          typeof fieldMapping !== 'object' ||
+          Array.isArray(fieldMapping)
+        ) {
+          throw new Error('Field mapping must be a JSON object.');
+        }
+      }
+
+      const source = {
+        ...(editingSourceId ? { id: editingSourceId } : {}),
+        name: sourceForm.name.trim(),
+        organizationName: sourceForm.organizationName.trim(),
+        adapterType: sourceForm.adapterType,
+        endpointUrl: sourceForm.endpointUrl.trim(),
+        itemsPath: sourceForm.itemsPath.trim() || 'items',
+        fieldMapping,
+        attributionUrl: sourceForm.attributionUrl.trim(),
+        redistributionAllowed: sourceForm.redistributionAllowed,
+        attributionRequired: sourceForm.attributionRequired,
+        permissionEvidenceUrl: sourceForm.permissionEvidenceUrl.trim(),
+        opportunityCategories: sourceForm.opportunityCategories,
+        opportunityScope: sourceForm.opportunityScope,
+        enabled: sourceForm.enabled
+      };
+
+      const result = await invoke('saveManagedSource', { source });
+
+      if (!result?.success) {
+        throw new Error(result?.message || 'Could not save source.');
+      }
+
+      setNotice(result.message || 'Source saved successfully.');
+      setSourceForm(emptyManagedSource);
+      setEditingSourceId(null);
+
+      await loadManagedSources();
+    } catch (err) {
+      console.error('Source save failed:', err);
+      setError(err?.message || 'Unable to save source configuration.');
+    } finally {
+      setSourceSaving(false);
+    }
+  }
+
+  async function handleToggleManagedSource(sourceId, enabled) {
+    try {
+      setSourceActionId(sourceId);
+      setError('');
+      setNotice('');
+
+      const result = await invoke('toggleManagedSource', {
+        sourceId,
+        enabled
+      });
+
+      if (!result?.success) {
+        throw new Error(result?.message || 'Could not update source status.');
+      }
+
+      setNotice(result.message || 'Source status updated.');
+      await loadManagedSources();
+    } catch (err) {
+      console.error('Source status update failed:', err);
+      setError(err?.message || 'Unable to update source status.');
+    } finally {
+      setSourceActionId(null);
+    }
+  }
+
+  async function handleSyncManagedSource(sourceId) {
+    try {
+      setSourceActionId(sourceId);
+      setError('');
+      setNotice('');
+
+      const result = await invoke('syncManagedSource', { sourceId });
+
+      const status = result?.result?.status || 'UNKNOWN';
+
+      if (result?.success) {
+        setNotice(`Source sync completed: ${status}.`);
+      } else {
+        setError(
+          result?.result?.error ||
+          `Source sync did not complete successfully: ${status}.`
+        );
+      }
+
+      await loadManagedSources();
+    } catch (err) {
+      console.error('Source synchronization failed:', err);
+      setError(err?.message || 'Unable to synchronize source.');
+    } finally {
+      setSourceActionId(null);
+    }
+  }
+
+  async function handleDeleteManagedSource(sourceId) {
+    if (
+      !window.confirm(
+        'Delete this source configuration and its relationships? Existing opportunity records will be preserved.'
+      )
+    ) {
+      return;
+    }
+
+    try {
+      setSourceActionId(sourceId);
+      setError('');
+      setNotice('');
+
+      const result = await invoke('deleteManagedSource', { sourceId });
+
+      if (!result?.success) {
+        throw new Error(result?.message || 'Could not delete source.');
+      }
+
+      setNotice(result.message || 'Source deleted successfully.');
+      await loadManagedSources();
+    } catch (err) {
+      console.error('Source deletion failed:', err);
+      setError(err?.message || 'Unable to delete source.');
+    } finally {
+      setSourceActionId(null);
+    }
+  }
+
+  function handleEditManagedSource(source) {
+    setEditingSourceId(source.id);
+
+    setSourceForm({
+      name: source.name || '',
+      organizationName: source.organizationName || '',
+      adapterType: source.adapterType || 'RSS',
+      endpointUrl: source.endpointUrl || '',
+      itemsPath: source.itemsPath || 'items',
+      fieldMappingText: JSON.stringify(source.fieldMapping || {}, null, 2),
+      attributionUrl: source.attributionUrl || '',
+      redistributionAllowed: source.redistributionAllowed === true,
+      attributionRequired: source.attributionRequired !== false,
+      permissionEvidenceUrl: source.permissionEvidenceUrl || '',
+      opportunityCategories: source.opportunityCategories || [],
+      opportunityScope: source.opportunityScope || 'INDIA',
+      enabled: source.enabled === true
+    });
+
+    setError('');
+    setNotice('');
+  }
+
+  function resetManagedSourceForm() {
+    setEditingSourceId(null);
+    setSourceForm(emptyManagedSource);
+    setError('');
+    setNotice('');
+  }
+
 
   // Application notes
   const [notesDraft, setNotesDraft] = useState({});
@@ -359,6 +575,12 @@ async function handleSubmissionReview(submissionId, decision) {
 useEffect(() => {
   if (activePage === 'Admin Review' && showAdminReview) {
     loadPendingSubmissions();
+  }
+}, [activePage, showAdminReview]);
+
+useEffect(() => {
+  if (activePage === 'Source Management' && showAdminReview) {
+    loadManagedSources();
   }
 }, [activePage, showAdminReview]);
 useEffect(() => {
@@ -1692,6 +1914,551 @@ function renderSubmitOpportunity() {
     }, 350);
   }
 
+
+  // ==========================================
+  // ADMIN REVIEW PAGE
+  // ==========================================
+
+  function renderAdminReview() {
+    return (
+      <section className="pit-panel">
+        <span className="pit-eyebrow">ADMINISTRATION</span>
+        <h2>Opportunity Review</h2>
+        <p>Review community-submitted opportunities before publishing.</p>
+
+        <div className="pit-section-heading">
+          <strong>Pending submissions</strong>
+          <span className="pit-count">
+            {pendingSubmissions.length} pending
+          </span>
+        </div>
+
+        {adminLoading ? (
+          <div className="pit-calendar-placeholder">
+            <p>Loading pending submissions...</p>
+          </div>
+        ) : pendingSubmissions.length === 0 ? (
+          <div className="pit-calendar-placeholder">
+            <span>♡</span>
+            <h3>You're all caught up!</h3>
+            <p>There are no opportunities waiting for review.</p>
+          </div>
+        ) : (
+          <div className="pit-application-list">
+            {pendingSubmissions.map(item => (
+              <article className="pit-application-card" key={item.id}>
+                <div className="pit-application-heading">
+                  <div>
+                    <span className="pit-category">{item.category}</span>
+                    <h3>{item.title}</h3>
+                    <p className="pit-organization">
+                      {item.organization}
+                    </p>
+                  </div>
+                  <span className="pit-count">Pending review</span>
+                </div>
+
+                <p>{item.description}</p>
+
+                <div className="pit-application-fields">
+                  <p><strong>Country:</strong> {item.country || 'Not specified'}</p>
+                  <p><strong>Location:</strong> {item.location || 'Not specified'}</p>
+                  <p><strong>Mode:</strong> {item.mode || 'Not specified'}</p>
+                  <p><strong>Deadline:</strong> {item.deadline || 'Not specified'}</p>
+                  <p><strong>Eligibility:</strong> {item.eligibility || 'Not specified'}</p>
+                  <p><strong>Gender eligibility:</strong> {item.genderEligibility || 'Not specified'}</p>
+                  <p><strong>Source:</strong> {item.sourceName || item.sourceType || 'Not specified'}</p>
+                </div>
+
+                {item.applicationUrl && (
+                  <p>
+                    <strong>Application link: </strong>
+                    <a href={item.applicationUrl} target="_blank" rel="noopener noreferrer">
+                      View application
+                    </a>
+                  </p>
+                )}
+
+                {item.sourceUrl && (
+                  <p>
+                    <strong>Source link: </strong>
+                    <a href={item.sourceUrl} target="_blank" rel="noopener noreferrer">
+                      View source
+                    </a>
+                  </p>
+                )}
+
+                <label className="pit-application-notes">
+                  Admin review notes
+                  <textarea
+                    rows="3"
+                    maxLength="1000"
+                    placeholder="Add feedback or reason for rejection..."
+                    value={reviewNotesDraft[item.id] || ''}
+                    onChange={event =>
+                      setReviewNotesDraft(previous => ({
+                        ...previous,
+                        [item.id]: event.target.value
+                      }))
+                    }
+                    disabled={reviewingSubmissionId === item.id}
+                  />
+                </label>
+
+                <div className="pit-form-actions">
+                  <button
+                    type="button"
+                    className="pit-hero-button"
+                    onClick={() => handleSubmissionReview(item.id, 'APPROVE')}
+                    disabled={reviewingSubmissionId === item.id}
+                  >
+                    {reviewingSubmissionId === item.id ? 'Processing...' : 'Approve'}
+                  </button>
+
+                  <button
+                    type="button"
+                    className="pit-secondary-button"
+                    onClick={() => handleSubmissionReview(item.id, 'REJECT')}
+                    disabled={reviewingSubmissionId === item.id}
+                  >
+                    Reject
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+    );
+  }
+
+  // ==========================================
+  // SOURCE MANAGEMENT PAGE
+  // ==========================================
+
+  function renderSourceManagement() {
+    const sourceCategories = [
+      'Internships',
+      'Jobs',
+      'Hackathons',
+      'Research',
+      'Scholarships',
+      'Conferences',
+      'Competitions',
+      'Workshops'
+    ];
+
+    return (
+      <section className="pit-panel">
+        <span className="pit-eyebrow">ADMINISTRATION</span>
+        <h2>Source Management</h2>
+        <p>
+          Configure, manage and synchronize trusted opportunity sources.
+        </p>
+
+        <div className="pit-section-heading">
+          <strong>Managed sources</strong>
+          <span className="pit-count">
+            {managedSources.length} sources
+          </span>
+        </div>
+
+        <button
+          type="button"
+          className="pit-secondary-button"
+          onClick={loadManagedSources}
+          disabled={sourcesLoading}
+        >
+          {sourcesLoading ? 'Refreshing...' : 'Refresh sources'}
+        </button>
+
+        {sourcesLoading ? (
+          <div className="pit-calendar-placeholder">
+            <p>Loading managed sources...</p>
+          </div>
+        ) : managedSources.length === 0 ? (
+          <div className="pit-calendar-placeholder">
+            <h3>No managed sources yet</h3>
+            <p>Add your first trusted opportunity source below.</p>
+          </div>
+        ) : (
+          <div className="pit-application-list">
+            {managedSources.map(source => {
+              const syncState = source.syncState || {};
+
+              return (
+                <article
+                  className="pit-application-card"
+                  key={source.id}
+                >
+                  <div className="pit-application-heading">
+                    <div>
+                      <span className="pit-category">
+                        {source.adapterType}
+                      </span>
+                      <h3>{source.name}</h3>
+                      <p className="pit-organization">
+                        {source.organizationName}
+                      </p>
+                    </div>
+
+                    <span className="pit-count">
+                      {source.enabled ? 'Enabled' : 'Disabled'}
+                    </span>
+                  </div>
+
+                  <div className="pit-application-fields">
+                    <p>
+                      <strong>Endpoint:</strong>{' '}
+                      {source.endpointUrl}
+                    </p>
+                    <p>
+                      <strong>Scope:</strong>{' '}
+                      {source.opportunityScope}
+                    </p>
+                    <p>
+                      <strong>Categories:</strong>{' '}
+                      {(source.opportunityCategories || []).join(', ') ||
+                        'Not specified'}
+                    </p>
+                    <p>
+                      <strong>Last sync status:</strong>{' '}
+                      {syncState.status || 'Never synchronized'}
+                    </p>
+                    <p>
+                      <strong>Last sync:</strong>{' '}
+                      {syncState.lastSyncAt
+                        ? new Date(syncState.lastSyncAt).toLocaleString()
+                        : 'Not available'}
+                    </p>
+                  </div>
+
+                  <div className="pit-form-actions">
+                    <button
+                      type="button"
+                      className="pit-secondary-button"
+                      disabled={sourceActionId === source.id}
+                      onClick={() =>
+                        handleEditManagedSource(source)
+                      }
+                    >
+                      Edit
+                    </button>
+
+                    <button
+                      type="button"
+                      className="pit-secondary-button"
+                      disabled={sourceActionId === source.id}
+                      onClick={() =>
+                        handleToggleManagedSource(
+                          source.id,
+                          !source.enabled
+                        )
+                      }
+                    >
+                      {sourceActionId === source.id
+                        ? 'Processing...'
+                        : source.enabled
+                          ? 'Disable'
+                          : 'Enable'}
+                    </button>
+
+                    <button
+                      type="button"
+                      className="pit-hero-button"
+                      disabled={
+                        sourceActionId === source.id ||
+                        !source.enabled
+                      }
+                      onClick={() =>
+                        handleSyncManagedSource(source.id)
+                      }
+                    >
+                      {sourceActionId === source.id
+                        ? 'Processing...'
+                        : 'Sync now'}
+                    </button>
+
+                    <button
+                      type="button"
+                      className="pit-secondary-button"
+                      disabled={sourceActionId === source.id}
+                      onClick={() =>
+                        handleDeleteManagedSource(source.id)
+                      }
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="pit-section-heading">
+          <strong>
+            {editingSourceId ? 'Edit source' : 'Add a new source'}
+          </strong>
+          {editingSourceId && (
+            <span className="pit-count">Editing</span>
+          )}
+        </div>
+
+        <form
+          className="pit-submission-form"
+          onSubmit={handleSaveManagedSource}
+        >
+          <label>
+            Source name *
+            <input
+              type="text"
+              required
+              maxLength="150"
+              value={sourceForm.name}
+              onChange={event =>
+                setSourceForm(previous => ({
+                  ...previous,
+                  name: event.target.value
+                }))
+              }
+              placeholder="Example: Official Internship Portal"
+            />
+          </label>
+
+          <label>
+            Organization name *
+            <input
+              type="text"
+              required
+              maxLength="150"
+              value={sourceForm.organizationName}
+              onChange={event =>
+                setSourceForm(previous => ({
+                  ...previous,
+                  organizationName: event.target.value
+                }))
+              }
+              placeholder="Example: Organization name"
+            />
+          </label>
+
+          <label>
+            Adapter type *
+            <select
+              value={sourceForm.adapterType}
+              onChange={event =>
+                setSourceForm(previous => ({
+                  ...previous,
+                  adapterType: event.target.value
+                }))
+              }
+            >
+              <option value="RSS">RSS Feed</option>
+              <option value="ATOM">Atom Feed</option>
+              <option value="JSON_API">JSON API</option>
+            </select>
+          </label>
+
+          <label>
+            Source endpoint URL *
+            <input
+              type="url"
+              required
+              value={sourceForm.endpointUrl}
+              onChange={event =>
+                setSourceForm(previous => ({
+                  ...previous,
+                  endpointUrl: event.target.value
+                }))
+              }
+              placeholder="https://example.org/feed"
+            />
+          </label>
+
+          {sourceForm.adapterType === 'JSON_API' && (
+            <label>
+              JSON items path
+              <input
+                type="text"
+                value={sourceForm.itemsPath}
+                onChange={event =>
+                  setSourceForm(previous => ({
+                    ...previous,
+                    itemsPath: event.target.value
+                  }))
+                }
+                placeholder="items"
+              />
+            </label>
+          )}
+
+          <label>
+            Field mapping (JSON object)
+            <textarea
+              rows="8"
+              value={sourceForm.fieldMappingText}
+              onChange={event =>
+                setSourceForm(previous => ({
+                  ...previous,
+                  fieldMappingText: event.target.value
+                }))
+              }
+              placeholder={'{\n  "title": "title",\n  "organization": "company",\n  "applicationUrl": "url",\n  "description": "description"\n}'}
+            />
+          </label>
+
+          <p className="pit-form-hint">
+            Map the source's fields to Pink in Tech opportunity fields.
+            Enter valid JSON. Leave empty to use the adapter defaults.
+          </p>
+
+          <label>
+            Attribution URL *
+            <input
+              type="url"
+              required
+              value={sourceForm.attributionUrl}
+              onChange={event =>
+                setSourceForm(previous => ({
+                  ...previous,
+                  attributionUrl: event.target.value
+                }))
+              }
+              placeholder="https://example.org"
+            />
+          </label>
+
+          <label>
+            Permission evidence URL *
+            <input
+              type="url"
+              required
+              value={sourceForm.permissionEvidenceUrl}
+              onChange={event =>
+                setSourceForm(previous => ({
+                  ...previous,
+                  permissionEvidenceUrl: event.target.value
+                }))
+              }
+              placeholder="https://example.org/terms"
+            />
+          </label>
+
+          <label>
+            Opportunity scope *
+            <select
+              value={sourceForm.opportunityScope}
+              onChange={event =>
+                setSourceForm(previous => ({
+                  ...previous,
+                  opportunityScope: event.target.value
+                }))
+              }
+            >
+              <option value="INDIA">India</option>
+              <option value="INTERNATIONAL">International</option>
+              <option value="GLOBAL">Global</option>
+            </select>
+          </label>
+
+          <div>
+            <strong>Opportunity categories *</strong>
+
+            {sourceCategories.map(category => (
+              <label key={category}>
+                <input
+                  type="checkbox"
+                  checked={sourceForm.opportunityCategories.includes(category)}
+                  onChange={event =>
+                    setSourceForm(previous => ({
+                      ...previous,
+                      opportunityCategories: event.target.checked
+                        ? [...previous.opportunityCategories, category]
+                        : previous.opportunityCategories.filter(
+                            item => item !== category
+                          )
+                    }))
+                  }
+                />
+                {category}
+              </label>
+            ))}
+          </div>
+
+          <label>
+            <input
+              type="checkbox"
+              checked={sourceForm.redistributionAllowed}
+              onChange={event =>
+                setSourceForm(previous => ({
+                  ...previous,
+                  redistributionAllowed: event.target.checked
+                }))
+              }
+            />
+            I confirm that redistribution is permitted.
+          </label>
+
+          <label>
+            <input
+              type="checkbox"
+              checked={sourceForm.attributionRequired}
+              disabled
+              readOnly
+            />
+            Attribution is mandatory.
+          </label>
+
+          <label>
+            <input
+              type="checkbox"
+              checked={sourceForm.enabled}
+              onChange={event =>
+                setSourceForm(previous => ({
+                  ...previous,
+                  enabled: event.target.checked
+                }))
+              }
+            />
+            Enable this source after saving
+          </label>
+
+          <p className="pit-form-hint">
+            Source configurations must pass backend validation.
+            Redistribution permission, HTTPS attribution and permission
+            evidence are required. The endpoint domain must also be
+            explicitly approved by the administrator.
+          </p>
+
+          <div className="pit-form-actions">
+            <button
+              type="submit"
+              className="pit-hero-button"
+              disabled={sourceSaving}
+            >
+              {sourceSaving
+                ? 'Saving...'
+                : editingSourceId
+                  ? 'Update source'
+                  : 'Save source'}
+            </button>
+
+            <button
+              type="button"
+              className="pit-secondary-button"
+              onClick={resetManagedSourceForm}
+              disabled={sourceSaving}
+            >
+              Reset form
+            </button>
+          </div>
+        </form>
+      </section>
+    );
+  }
+
+
   // ==========================================
   // MAIN SECTION ROUTER
   // ==========================================
@@ -1750,7 +2517,17 @@ function renderSubmitOpportunity() {
     if (activePage === 'Calendar') {
       return renderCalendar();
     }
-    if (activePage === 'Submit Opportunity') {
+if (activePage === 'Admin Review') {
+  return showAdminReview
+    ? renderAdminReview()
+    : renderOpportunities();
+}
+    if (activePage === 'Source Management') {
+  return showAdminReview
+    ? renderSourceManagement()
+    : renderOpportunities();
+}
+if (activePage === 'Submit Opportunity') {
   return renderSubmitOpportunity();
 }
         return null;

@@ -14,8 +14,15 @@ const navigation = [
 export default function Sidebar({
   activePage,
   onNavigate,
-  }) {
-  const visibleNavigation = navigation;
+  showAdminReview,
+}) {
+  const visibleNavigation = showAdminReview
+    ? [
+        ...navigation,
+        { icon: '🛡️', label: 'Admin Review' },
+        { icon: '⚙️', label: 'Source Management' },
+      ]
+    : navigation;
   return (
     <aside className='sidebar'>
       <div className='sidebar-brand'>

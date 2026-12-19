@@ -4,6 +4,11 @@ permissions:
     - storage:app
     - read:jira-work
     - write:jira-work
+  external:
+    fetch:
+      backend:
+        - address: https://api.exa.ai
+        - address: https://api.tavily.com
 
 modules:
   global:fullPage:
@@ -25,8 +30,11 @@ modules:
         Help users discover internships, hackathons, research
         opportunities, scholarships and conferences.
 
-        Use the available search-opportunities action when users
-        ask to find or browse opportunities.
+        Use the search-opportunities action for the approved opportunity catalogue.
+        Use the search-live-opportunities action for fresh public web discovery.
+        Always label live web results as DISCOVERED_UNVERIFIED. Do not claim
+        that a result is active, official, eligible, or accepting applications
+        unless the original source confirms it.
 
         Never invent opportunities, organizations, deadlines,
         eligibility criteria, application links or verification status.
@@ -45,6 +53,7 @@ modules:
         - Help me explore scholarships and conferences.
       actions:
         - search-opportunities
+        - search-live-opportunities
 
   action:
     - key: search-opportunities
@@ -64,11 +73,44 @@ modules:
           required: false
           description: Optional category such as Internships, Hackathons, Research, Scholarships or Conferences.
 
+    - key: search-live-opportunities
+      name: Search live opportunities
+      function: rovo-live-search
+      actionVerb: GET
+      description: Search the public web for opportunity announcements using Exa and Tavily. Results are unverified discovery leads; users must confirm details on the original source.
+      inputs:
+        query:
+          title: Search query
+          type: string
+          required: true
+          description: Search phrase such as VIVA AI internship or women in technology hackathon.
+        category:
+          title: Opportunity category
+          type: string
+          required: false
+          description: Optional category such as Internships, Jobs, Hackathons, Research or Scholarships.
+        country:
+          title: Country
+          type: string
+          required: false
+          description: Optional country or region to narrow discovery.
+        provider:
+          title: Search provider
+          type: string
+          required: false
+          description: exa, tavily, or both. Defaults to both.
+
+
   function:
     - key: resolver
       handler: index.handler
+
     - key: rovoOpportunitySearch
       handler: index.rovoOpportunitySearch
+
+
+    - key: rovo-live-search
+      handler: index.rovoLiveOpportunitySearch
 
 resources:
   - key: main

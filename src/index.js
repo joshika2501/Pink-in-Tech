@@ -1,6 +1,31 @@
+
 import Resolver from '@forge/resolver';
+import { searchLiveOpportunities } from './liveDiscovery.js';
 import { kvs } from '@forge/kvs';
-import { getAggregatedOpportunities } from './opportunityAggregator';
+
+import {
+  getAllOpportunities,
+  getAllSources,
+  getSource,
+  saveSource,
+  deleteSource,
+  getSyncState,
+  deleteSyncState,
+  getSourceLinks,
+  deleteSourceLink,
+} from './opportunityStore.js';
+
+import {
+  syncOpportunitySources,
+  syncOpportunitySource,
+} from './opportunitySync.js';
+
+import {
+  validateSourceConfiguration,
+  SUPPORTED_ADAPTER_TYPES,
+  OPPORTUNITY_CATEGORIES,
+  OPPORTUNITY_SCOPES,
+} from './opportunitySources.js';
 
 const resolver = new Resolver();
 // ==========================================
@@ -8,22 +33,87 @@ const resolver = new Resolver();
 // ==========================================
 
 
-async function getOpportunityCatalogue() {
-  const aggregated = await getAggregatedOpportunities();
 
-  const existingApproved = await kvs.get(
-    APPROVED_OPPORTUNITIES_KEY
-  );
+async function getOpportunityCatalogue() {
+  const [
+    persistedOpportunities,
+    existingApproved,
+  ] = await Promise.all([
+    getAllOpportunities(),
+    kvs.get(APPROVED_OPPORTUNITIES_KEY),
+  ]);
 
   const approved = Array.isArray(existingApproved)
     ? existingApproved
     : [];
 
-  return [
+  const persisted = Array.isArray(persistedOpportunities)
+    ? persistedOpportunities
+    : [];
+
+  // Preserve the established precedence:
+  // Demo -> Persisted -> Admin-approved.
+  const catalogue = [
     ...DEMO_OPPORTUNITIES,
-    ...aggregated.opportunities,
+    ...persisted,
     ...approved,
   ];
+
+  // First, keep the latest record for duplicate IDs.
+  const opportunitiesById = new Map();
+
+    for (const opportunity of catalogue) {
+    if (opportunity?.id) {
+      // Move repeated IDs to the latest source position.
+      opportunitiesById.delete(opportunity.id);
+
+      opportunitiesById.set(
+        opportunity.id,
+        opportunity
+      );
+    }
+  }
+
+  // Next, remove duplicates based on listing content.
+  // Later records take precedence over earlier records.
+  const opportunitiesByContent = new Map();
+
+  for (const opportunity of opportunitiesById.values()) {
+    const title = String(
+      opportunity?.title ?? ''
+    ).trim().toLowerCase();
+
+    const organization = String(
+      opportunity?.organization ?? ''
+    ).trim().toLowerCase();
+
+    const applicationUrl = String(
+      opportunity?.applicationUrl ?? ''
+    ).trim().toLowerCase();
+
+    // Keep incomplete records separately rather than
+    // accidentally grouping unrelated opportunities.
+    if (!title || !organization || !applicationUrl) {
+      opportunitiesByContent.set(
+        `id:${opportunity.id}`,
+        opportunity
+      );
+      continue;
+    }
+
+    const contentKey = JSON.stringify([
+      title,
+      organization,
+      applicationUrl,
+    ]);
+
+    opportunitiesByContent.set(
+      contentKey,
+      opportunity
+    );
+  }
+
+  return Array.from(opportunitiesByContent.values());
 }
 
 // ==========================================
@@ -149,6 +239,10 @@ function isOpportunityAdmin(accountId) {
  // ==========================================
  // 1. OPPORTUNITY DISCOVERY
  // ==========================================
+
+resolver.define('searchLiveOpportunities', async ({ payload }) => {
+  return searchLiveOpportunities(payload || {});
+});
 
 resolver.define('getOpportunities', async () => {
   const opportunities = await getOpportunityCatalogue();
@@ -722,6 +816,307 @@ resolver.define('deleteApplication', async ({ payload, context }) => {
   return { success: true, applications: updated };
 });
 
+
+// ==========================================
+// SOURCE MANAGEMENT - ADMIN ONLY
+// ==========================================
+
+function requireSourceManagementAdmin(accountId) {
+  if (!isOpportunityAdmin(accountId)) {
+    throw new Error('Access denied. Admin permission is required.');
+  }
+}
+
+function getManagedSourceId(value) {
+  return cleanText(value, 'Source ID', 120, true);
+}
+
+// 1. List all managed sources with their sync state.
+resolver.define('getManagedSources', async ({ context }) => {
+  requireSourceManagementAdmin(context.accountId);
+
+  const sources = await getAllSources();
+
+  return Promise.all(
+    sources.map(async source => {
+      const syncState = await getSyncState(source.id);
+
+      return {
+        ...source,
+        syncState: syncState || null,
+      };
+    })
+  );
+});
+
+// 2. Create or update a source.
+
+
+resolver.define('saveManagedSource', async ({ payload, context }) => {
+  requireSourceManagementAdmin(context.accountId);
+
+  const input = payload?.source || payload;
+
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error('A valid source configuration is required.');
+  }
+
+  const requestedId = cleanText(input.id, 'Source ID', 120);
+  const sourceId = requestedId || makeId('source');
+
+  const existing = await getSource(sourceId);
+
+  // Validate supported JSON field mapping keys.
+  const allowedMappingFields = [
+    'title',
+    'organization',
+    'applicationUrl',
+    'sourceListingId',
+    'category',
+    'description',
+    'publishedAt',
+    'deadline',
+    'mode',
+    'country',
+    'opportunityScope',
+    'eligibleCountries',
+    'eligibility',
+    'genderEligibility',
+  ];
+
+  const fieldMapping = input.fieldMapping ?? existing?.fieldMapping ?? {};
+
+  if (
+    !fieldMapping ||
+    typeof fieldMapping !== 'object' ||
+    Array.isArray(fieldMapping)
+  ) {
+    throw new Error('Field mapping must be a valid object.');
+  }
+
+  for (const [field, rawPath] of Object.entries(fieldMapping)) {
+    if (!allowedMappingFields.includes(field)) {
+      throw new Error(`Unsupported field mapping: ${field}`);
+    }
+
+    const path = cleanText(rawPath, `Mapping path for ${field}`, 200, true);
+    const parts = path.split('.');
+
+    if (
+      parts.length > 10 ||
+      parts.some(part =>
+        !part ||
+        ['__proto__', 'prototype', 'constructor'].includes(part)
+      )
+    ) {
+      throw new Error(`Invalid mapping path for ${field}.`);
+    }
+
+    fieldMapping[field] = path;
+  }
+
+  // Validate JSON response array path.
+  const itemsPath = cleanText(
+    input.itemsPath ?? existing?.itemsPath ?? 'items',
+    'Items path',
+    200
+  ) || 'items';
+
+  const itemsPathParts = itemsPath.split('.');
+
+  if (
+    itemsPathParts.length > 10 ||
+    itemsPathParts.some(part =>
+      !part ||
+      ['__proto__', 'prototype', 'constructor'].includes(part)
+    )
+  ) {
+    throw new Error('Invalid JSON API items path.');
+  }
+
+  // Normalize supported endpoint aliases.
+  const endpointUrl = cleanText(
+    input.endpointUrl || input.feedUrl || input.apiUrl ||
+      existing?.endpointUrl || existing?.feedUrl || existing?.apiUrl,
+    'Endpoint URL',
+    1000,
+    true
+  );
+
+  const categories = Array.isArray(input.opportunityCategories)
+    ? input.opportunityCategories
+    : existing?.opportunityCategories || [];
+
+  const source = {
+    id: sourceId,
+
+    name: cleanText(
+      input.name ?? existing?.name,
+      'Source name',
+      150,
+      true
+    ),
+
+    organizationName: cleanText(
+      input.organizationName ?? existing?.organizationName ?? '',
+      'Organization name',
+      200
+    ),
+
+    adapterType: cleanText(
+      input.adapterType ?? existing?.adapterType,
+      'Adapter type',
+      30,
+      true
+    ).toUpperCase(),
+
+    endpointUrl,
+
+    itemsPath,
+    fieldMapping,
+
+    attributionUrl: cleanText(
+      input.attributionUrl ?? existing?.attributionUrl,
+      'Attribution URL',
+      1000,
+      true
+    ),
+
+    redistributionAllowed:
+      typeof input.redistributionAllowed === 'boolean'
+        ? input.redistributionAllowed
+        : existing?.redistributionAllowed === true,
+
+    attributionRequired:
+      typeof input.attributionRequired === 'boolean'
+        ? input.attributionRequired
+        : existing?.attributionRequired === true,
+
+    permissionEvidenceUrl: cleanText(
+      input.permissionEvidenceUrl ?? existing?.permissionEvidenceUrl,
+      'Permission evidence URL',
+      1000,
+      true
+    ),
+
+    opportunityCategories: categories,
+
+    opportunityScope: cleanText(
+      input.opportunityScope ?? existing?.opportunityScope ?? '',
+      'Opportunity scope',
+      30
+    ).toUpperCase(),
+
+    enabled: typeof input.enabled === 'boolean'
+      ? input.enabled
+      : existing?.enabled === true,
+  };
+
+  const validation = validateSourceConfiguration(source);
+
+  if (!validation.valid) {
+    throw new Error(validation.errors.join(' '));
+  }
+
+  const saved = await saveSource(source);
+
+  return {
+    success: true,
+    source: saved,
+    message: existing
+      ? 'Source configuration updated.'
+      : 'Source configuration created.',
+  };
+});
+
+// 3. Enable or disable a source.
+resolver.define('toggleManagedSource', async ({ payload, context }) => {
+  requireSourceManagementAdmin(context.accountId);
+
+  const sourceId = getManagedSourceId(payload?.sourceId);
+  const enabled = payload?.enabled;
+
+  if (typeof enabled !== 'boolean') {
+    throw new Error('Enabled must be true or false.');
+  }
+
+  const source = await getSource(sourceId);
+
+  if (!source) {
+    throw new Error('Source not found.');
+  }
+
+  if (enabled) {
+    const validation = validateSourceConfiguration(source);
+
+    if (!validation.valid) {
+      throw new Error(validation.errors.join(' '));
+    }
+  }
+
+  const saved = await saveSource({
+    ...source,
+    enabled,
+  });
+
+  return {
+    success: true,
+    source: saved,
+    message: enabled ? 'Source enabled.' : 'Source disabled.',
+  };
+});
+
+// 4. Synchronize one selected source only.
+resolver.define('syncManagedSource', async ({ payload, context }) => {
+  requireSourceManagementAdmin(context.accountId);
+
+  const sourceId = getManagedSourceId(payload?.sourceId);
+  const source = await getSource(sourceId);
+
+  if (!source) {
+    throw new Error('Source not found.');
+  }
+
+  const result = await syncOpportunitySource(source);
+  const syncState = await getSyncState(sourceId);
+
+  return {
+    success: ['SUCCESS', 'PARTIAL'].includes(result.status),
+    result,
+    syncState: syncState || null,
+  };
+});
+
+// 5. Delete one source and its relationships.
+// Opportunity records are deliberately preserved.
+resolver.define('deleteManagedSource', async ({ payload, context }) => {
+  requireSourceManagementAdmin(context.accountId);
+
+  const sourceId = getManagedSourceId(payload?.sourceId);
+  const source = await getSource(sourceId);
+
+  if (!source) {
+    throw new Error('Source not found.');
+  }
+
+  const links = await getSourceLinks(sourceId);
+
+  for (const link of links) {
+    await deleteSourceLink(sourceId, link.opportunityId);
+  }
+
+  await deleteSyncState(sourceId);
+  await deleteSource(sourceId);
+
+  return {
+    success: true,
+    sourceId,
+    deletedLinks: links.length,
+    message: 'Source configuration and relationships deleted. Opportunity records were preserved.',
+  };
+});
+
+
 // ==========================================
 // 3. MY TASKS - PERSONAL TASK MANAGER
 // ==========================================
@@ -1046,6 +1441,10 @@ export const handler = resolver.getDefinitions();
 // ==========================================
 
 
+export async function rovoLiveOpportunitySearch(payload) {
+  return searchLiveOpportunities(payload || {});
+}
+
 export async function rovoOpportunitySearch(payload) {
   const keyword = String(payload?.keyword || '').trim().toLowerCase();
   const category = String(payload?.category || '').trim().toLowerCase();
@@ -1068,7 +1467,7 @@ export async function rovoOpportunitySearch(payload) {
       !keyword || searchableText.includes(keyword);
 
     const matchesCategory =
-      !category || item.category.toLowerCase() === category;
+      !category || String(item.category ?? '').trim().toLowerCase() === category;
 
     return matchesKeyword && matchesCategory;
   });
@@ -1081,4 +1480,30 @@ export async function rovoOpportunitySearch(payload) {
     count: matches.length,
     opportunities: matches,
   };
+}
+
+// ==========================================
+// SCHEDULED OPPORTUNITY SYNCHRONIZATION
+// ==========================================
+
+export async function opportunitySyncScheduledTrigger() {
+  console.log('Pink in Tech opportunity sync started.');
+
+  try {
+    const result = await syncOpportunitySources();
+
+    console.log(
+      'Pink in Tech opportunity sync completed:',
+      JSON.stringify(result)
+    );
+
+    return result;
+  } catch (error) {
+    console.error(
+      'Pink in Tech scheduled synchronization failed:',
+      error
+    );
+
+    throw error;
+  }
 }

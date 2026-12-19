@@ -77,3 +77,11 @@ Desktop.ini
 /cloudflared-diag-2026-11-28T15-28-34+05-30.zip
 # Archived frontend reference package
 /static/hello-world/public/pink_in_tech_pages_and_logo.zip
+# Local backups and temporary review artifacts
+/safety-backup/
+/aggregator-review.txt
+/index-review.txt
+/original-aggregator.txt
+/pink-in-tech-live-discovery-patch.zip
+/pink-in-tech-review.zip
+/src/opportunitySync.js.bak
